@@ -62,6 +62,7 @@ def run(candles: list, strategy: Strategy, deposit_usd: float = 1000.0,
     peak = deposit_usd
     total_fees = 0.0
     total_cost = 0.0
+    curve = []          # (ts, lp_value_incl_fees_costs, hodl_value)
 
     for i, (ts, o, h, l, c, vol) in enumerate(candles):
         q = quote_prices[i]
@@ -70,6 +71,7 @@ def run(candles: list, strategy: Strategy, deposit_usd: float = 1000.0,
         if pos.in_range(c):
             time_in_range += 1
         val = pos.value_usd(px_usd) + pos.fees_usd - pos.total_rebalance_cost_usd
+        curve.append((int(ts), val, hodl_base * c * q + hodl_quote))
         if min_value is None or val < min_value:
             min_value = val
         peak = max(peak, val)
@@ -111,4 +113,5 @@ def run(candles: list, strategy: Strategy, deposit_usd: float = 1000.0,
         width=strategy.width,
         start_price=closes[0],
         end_price=closes[-1],
+        curve=curve,
     )

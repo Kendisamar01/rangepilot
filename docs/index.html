@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RangePilot - Solana CLMM LP planner &amp; backtester</title>
+<style>
+  :root{--bg:#0b0f17;--panel:#131a26;--line:#232c3d;--txt:#e7ecf5;--dim:#8b96ab;--acc:#34d399;--acc2:#60a5fa;--warn:#fbbf24;--bad:#f87171}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  a{color:var(--acc2)}
+  .wrap{max-width:980px;margin:0 auto;padding:28px 18px 60px}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{color:var(--dim);margin:0 0 22px}
+  .bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
+  select,input{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;margin-bottom:20px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .card h3{margin:0 0 2px;font-size:15px}
+  .card .tag{color:var(--dim);font-size:12px}
+  .kpi{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:13px}
+  .kpi b{display:block;font-size:16px}
+  .pos{color:var(--acc)} .neg{color:var(--bad)} .neu{color:var(--dim)}
+  .chartbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:18px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--dim);margin-top:8px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+  canvas{width:100%;height:280px;display:block}
+  .plan{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .plan label{display:inline-block;margin:0 10px 6px 0;color:var(--dim);font-size:13px}
+  .out{margin-top:10px;font-size:14px}
+  .note{color:var(--dim);font-size:12.5px;margin-top:14px;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RangePilot</h1>
+  <p class="sub">LP planner &amp; backtester for Solana concentrated-liquidity pools, built on Coingecko data.
+     Backtests below are precomputed from real CoinGecko Onchain OHLCV candles. Code and assumptions:
+     <a href="https://github.com/Kendisamar01/rangepilot">github.com/Kendisamar01/rangepilot</a></p>
+
+  <div class="bar">
+    <select id="pool"></select>
+    <select id="tf"><option value="hour">Hourly (~30 days)</option><option value="day">Daily (~6 months)</option></select>
+    <span id="poolmeta" class="sub" style="align-self:center"></span>
+  </div>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="chartbox">
+    <b>Position value, $ (deposit $1,000, fees included, rebalance costs deducted)</b>
+    <canvas id="eq" height="280"></canvas>
+    <div class="legend" id="leg"></div>
+  </div>
+
+  <div class="chartbox">
+    <b>Pool price history</b>
+    <canvas id="px" height="200"></canvas>
+  </div>
+
+  <div class="plan">
+    <b>Quick planner</b> <span class="tag" style="color:var(--dim)">(live estimate on the loaded window)</span>
+    <div style="margin-top:10px">
+      <label>deposit $ <input id="dep" type="number" value="1000" min="10" step="50" style="width:90px"></label>
+      <label>fee tier % <input id="fee" type="number" value="0.25" min="0.01" step="0.01" style="width:70px"></label>
+      <label>range ±% <input id="wid" type="number" value="5" min="0.5" step="0.5" style="width:70px"></label>
+      <label>rebalance cost %/event <input id="rc" type="number" value="0.3" min="0" step="0.05" style="width:70px"></label>
+    </div>
+    <div class="out" id="planner"></div>
+  </div>
+
+  <p class="note">Fee-share model: each candle the position earns fee_tier x volume x (position value / pool TVL) while
+     in range; pool TVL is the current snapshot held constant over the window (Coingecko does not expose TVL history on
+     the free tier). Fee tier of 0.25% is an assumption pending on-chain verification. Impermanent loss is measured
+     against a 50/50 HODL; for rebalancing strategies it includes realised gains/losses of recentring. Not financial
+     advice; backtests overestimate what a real position would have earned.</p>
+</div>
+<script>
+const COLORS=["#34d399","#60a5fa","#fbbf24","#f472b6","#a78bfa","#f87171"];
+const STRAT_SHORT={"full-range":"Full range","fixed width=5.00% rebalance=on":"Fixed ±2.5%","fixed width=10.00% rebalance=on":"Fixed ±5%","volatility width=":"Vol-adaptive"};
+let DATA=null;
+const poolSel=document.getElementById('pool');
+
+fetch('data/index.json').then(r=>r.json()).then(idx=>{
+  idx.forEach(p=>{const o=document.createElement('option');o.value=p;o.textContent=p.replace(/_/g,' ');poolSel.appendChild(o);});
+  load(idx[0]);
+  poolSel.onchange=()=>load(poolSel.value);
+  document.getElementById('tf').onchange=()=>load(poolSel.value);
+});
+
+function load(slug){
+  const tf=document.getElementById('tf').value;
+  fetch(`data/${slug}_${tf}.json`).then(r=>r.json()).then(d=>{DATA=d;render();});
+}
+
+function fmt(x){return x==null?'-':(Math.abs(x)>=1000?x.toLocaleString('en-US',{maximumFractionDigits:0}):x.toLocaleString('en-US',{maximumFractionDigits:2}));}
+
+function render(){
+  const d=DATA;
+  document.getElementById('poolmeta').textContent=`${d.pool.name} · ${d.pool.dex||''} · TVL $${fmt(d.pool.tvl_usd)} · 24h vol $${fmt(d.pool.volume_24h_usd)}`;
+  const cards=document.getElementById('cards');cards.innerHTML='';
+  const leg=document.getElementById('leg');leg.innerHTML='';
+  d.results.forEach((r,i)=>{
+    const c=document.createElement('div');c.className='card';
+    const vs=r.lp_vs_hodl_pct, cls=vs>0.5?'pos':(vs<-0.5?'neg':'neu');
+    c.innerHTML=`<h3 style="color:${COLORS[i%COLORS.length]}">${r.strategy.split(' width')[0]}${r.strategy.includes('volatility')?' (vol-adaptive)':''}</h3>
+      <div class="tag">${r.strategy.includes('fixed')?r.strategy.match(/width=([0-9.]+)%/)[1]+'% total width':'always in range'}</div>
+      <div class="kpi">
+        <span><b class="${r.net_apr>0?'pos':'neg'}">${r.net_apr}%</b>net APR</span>
+        <span><b>${r.fee_yield}%</b>fees / dep</span>
+        <span><b class="${cls}">${vs>0?'+':''}${vs}%</b>vs HODL</span>
+        <span><b class="neu">${r.il_pct}%</b>IL</span>
+        <span><b class="neu">${r.rebalances}</b>recentres</span>
+        <span><b class="neu">${r.time_in_range_pct}%</b>in range</span>
+      </div>`;
+    cards.appendChild(c);
+    const l=document.createElement('span');
+    l.innerHTML=`<span class="dot" style="background:${COLORS[i%COLORS.length]}"></span>${r.strategy.split(' width')[0]}${r.strategy.includes('volatility')?' (vol)':''}`;
+    leg.appendChild(l);
+  });
+  drawEq();drawPx();plan();
+  ['dep','fee','wid','rc'].forEach(id=>document.getElementById(id).oninput=plan);
+}
+
+function ctxOf(id){const cv=document.getElementById(id);const r=devicePixelRatio||1;
+  cv.width=cv.clientWidth*r;cv.height=280*r;const c=cv.getContext('2d');c.scale(r,r);return [c,cv.clientWidth,280];}
+
+function axes(c,w,h,lo,hi){c.strokeStyle='#232c3d';c.fillStyle='#8b96ab';c.font='11px sans-serif';
+  for(let i=0;i<=4;i++){const y=10+(h-30)*i/4,v=hi-(hi-lo)*i/4;c.beginPath();c.moveTo(38,y);c.lineTo(w-8,y);c.stroke();c.fillText(fmt(v),4,y+3);}}
+
+function drawEq(){
+  const [c,w,h]=ctxOf('eq');const d=DATA;
+  let lo=1e18,hi=-1e18;
+  d.results.forEach(r=>r.hodl_curve.concat(r.lp_curve).forEach(v=>{lo=Math.min(lo,v);hi=Math.max(hi,v);}));
+  axes(c,w,h,lo,hi);
+  const n=d.results[0].lp_curve.length;
+  const X=i=>38+(w-46)*i/(n-1), Y=v=>10+(h-30)*(1-(v-lo)/(hi-lo));
+  d.results.forEach((r,i)=>{
+    c.strokeStyle=COLORS[i%COLORS.length];c.lineWidth=1.6;c.beginPath();
+    r.lp_curve.forEach((v,j)=>j?c.lineTo(X(j),Y(v)):c.moveTo(X(j),Y(v)));c.stroke();
+  });
+  c.strokeStyle='#8b96ab';c.setLineDash([5,4]);c.lineWidth=1.2;c.beginPath();
+  d.results[0].hodl_curve.forEach((v,j)=>j?c.lineTo(X(j),Y(v)):c.moveTo(X(j),Y(v)));c.stroke();c.setLineDash([]);
+}
+
+function drawPx(){
+  const cv=document.getElementById('px');const r=devicePixelRatio||1;
+  cv.width=cv.clientWidth*r;cv.height=200*r;const c=cv.getContext('2d');c.scale(r,r);
+  const d=DATA,p=d.price_curve,w=cv.clientWidth,h=200;
+  let lo=Math.min(...p),hi=Math.max(...p);const pad=(hi-lo)*0.08||1;lo-=pad;hi+=pad;
+  c.strokeStyle='#232c3d';c.fillStyle='#8b96ab';c.font='11px sans-serif';
+  for(let i=0;i<=4;i++){const y=8+(h-26)*i/4,v=hi-(hi-lo)*i/4;c.beginPath();c.moveTo(38,y);c.lineTo(w-8,y);c.stroke();c.fillText(fmt(v),4,y+3);}
+  c.strokeStyle='#60a5fa';c.lineWidth=1.4;c.beginPath();
+  p.forEach((v,i)=>{const x=38+(w-46)*i/(p.length-1),y=8+(h-26)*(1-(v-lo)/(hi-lo));i?c.lineTo(x,y):c.moveTo(x,y);});c.stroke();
+}
+
+function plan(){
+  const d=DATA;if(!d)return;
+  const dep=+document.getElementById('dep').value||0,
+        fee=(+document.getElementById('fee').value||0)/100,
+        half=(+document.getElementById('wid').value||0)/100,
+        rc=(+document.getElementById('rc').value||0)/100;
+  if(dep<=0||fee<=0||half<=0){document.getElementById('planner').textContent='enter positive numbers';return;}
+  const root=Math.sqrt(1+2*half),lo=1/root,hi=root;
+  const tvl=Math.max(1,d.pool.tvl_usd);
+  let fees=0,events=0,prevIn=null,outside=0;
+  const p=d.price_curve,vol=d.volume_curve,n=p.length;
+  for(let i=0;i<n;i++){
+    const rel=i?p[i]/p[0]:1,inRange=rel>=lo&&rel<=hi;
+    if(inRange)fees+=vol[i]*fee*Math.min(1,dep/tvl);
+    if(prevIn===true&&!inRange)events++;
+    if(!inRange)outside++;prevIn=inRange;
+  }
+  const estFees=fees-events*dep*rc,apy=n?estFees/dep*(d.timeframe==='day'?365*d.days/n:(365*24*3600)/((d.times[n-1]-d.times[0]))):0;
+  const days=(d.times[n-1]-d.times[0])/86400;
+  const apr=days>0?(estFees/dep)/days*365:0;
+  document.getElementById('planner').innerHTML=
+    `over the ${days.toFixed(0)}-day window: fees ≈ <b>$${fmt(estFees)}</b> (${events} out-of-range events charging $${fmt(events*dep*rc)} in rebalance costs) → ≈ <b class="${apr>0?'pos':'neg'}">${apr>0?'+':''}${(apr*100).toFixed(1)}% APR</b>.<br>
+     <span style="color:var(--dim)">estimate assumes constant TVL share and ignores compounding and IL; the backtests above are the honest numbers.</span>`;
+}
+</script>
+</body>
+</html>
