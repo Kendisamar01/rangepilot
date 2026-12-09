@@ -75,6 +75,11 @@ rangepilot/data.py        CoinGecko v3 + Onchain fetchers with disk cache
 tests/                    pure-stdlib unittest suite
 ```
 
+## Demo
+
+- Live demo: https://kendisamar01.github.io/rangepilot/
+- 2.5-minute walkthrough: [media/rangepilot_demo.mp4](media/rangepilot_demo.mp4)
+
 ## License
 
 MIT
