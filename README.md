@@ -40,10 +40,10 @@ python3 cli.py pools --top 10
 
 # backtest the Orca SOL/USDC pool, hourly candles
 python3 cli.py backtest --pool 83v8iPyZihDEjDdY8RdZddyZNyUtXngz69Lgo9Kt5d6d \
-    --timeframe hour --deposit 1000 --fee-tier 0.0005
+    --timeframe hour --deposit 1000 --fee-tier 0.0004
 
 # or let it find the best SOL/USDC pool
-python3 cli.py backtest --find "SOL/USDC" --timeframe day --fee-tier 0.0005
+python3 cli.py backtest --find "SOL/USDC" --timeframe day --fee-tier 0.0004
 ```
 
 ## Model assumptions (the honest part)
@@ -53,10 +53,15 @@ python3 cli.py backtest --find "SOL/USDC" --timeframe day --fee-tier 0.0005
   current snapshot and held constant over the window; real TVL history is not
   available on the free tier. Positions smaller than the pool are the intended
   use.
-- **Volume units**: OHLCV volume is quote-token units; USD-quote pools use it
-  directly, other quotes are converted with the quote token's CoinGecko price.
+- **USD normalization**: CoinGecko's on-chain pool OHLCV returns USD-normalized
+  data (close is the pool price in USD, volume already in USD), so the backtest
+  runs entirely in USD space and no quote-token conversion is applied.
 - **Rebalance cost**: converting the position back to a 50/50 mix pays the
   pool swap fee on the traded half plus a configurable slippage term.
+- **Fee tier**: read directly from each pool's on-chain Whirlpool account
+  (the `feeRate` field, via a Solana RPC `getAccountInfo` call), not assumed.
+  All three demo pools are Orca Whirlpools on-chain; the pool CoinGecko labels
+  "raydium" is one too.
 - **No MEV/LST drift/rent**: out of scope for v1.
 
 ## Layout

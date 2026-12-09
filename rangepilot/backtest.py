@@ -25,7 +25,10 @@ def run(candles: list, strategy: Strategy, deposit_usd: float = 1000.0,
         quote_is_usd: bool = True, quote_prices: list = None) -> BacktestResult:
     """Backtest one strategy over historical candles.
 
-    candles: [(unix_ts, open, high, low, close, volume_quote)] oldest first,
+    candles: [(unix_ts, open, high, low, close, volume_usd)] oldest first;
+             the Coingecko on-chain feed is USD-normalized (close is the pool
+             price in USD, volume already in USD), so with the default
+             quote_is_usd=True nothing is reconverted.
              where close is the BASE token price in QUOTE units.
     quote_prices: same length, USD price of the quote token each candle;
              pass None when the quote is a USD stable.

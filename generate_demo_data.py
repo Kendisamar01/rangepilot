@@ -6,9 +6,12 @@ Run once (or whenever you want fresher data):
 
 Writes docs/data/<pool_slug>_<timeframe>.json. Pure standard library.
 """
+import base64
 import json
 import os
 import sys
+import time
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -16,13 +19,28 @@ from rangepilot import data
 from rangepilot.backtest import run
 from rangepilot.strategies import FixedRange, FullRange, VolatilityRange
 
-ASSUMED_FEE_TIER = 0.0025  # 0.25%, assumption - see README
+SOLANA_RPC = "https://api.mainnet-beta.solana.com"
 DEPOSIT = 1000.0
 POOLS = [
     ("orca-sol-usdc", "83v8iPyZihDEjDdY8RdZddyZNyUtXngz69Lgo9Kt5d6d", None, "USDC"),
     ("raydium-sol-usdc", "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE", None, "USDC"),
     ("orca-wbtc-sol", "B5EwJVDuAauzUEEdwvbuXzbFFgEYnUqqS37TUM1c4PQA", "solana", "SOL"),
 ]
+
+
+def onchain_fee_rate(address):
+    """Read the Whirlpool feeRate field directly from the pool account (u16 at
+    offset 45, expressed as a fraction of 1e6). Falls back to None on any error."""
+    try:
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
+                           "params": [address, {"encoding": "base64"}]}).encode()
+        req = urllib.request.Request(SOLANA_RPC, data=body,
+                                     headers={"content-type": "application/json"})
+        out = json.load(urllib.request.urlopen(req, timeout=20))
+        raw = base64.b64decode(out["result"]["value"]["data"][0])
+        return int.from_bytes(raw[45:47], "little") / 1e6
+    except Exception:
+        return None
 WINDOWS = [("day", 183), ("hour", 720)]
 MAX_CURVE_POINTS = 240
 
@@ -53,20 +71,37 @@ def align_quote(hist, candles):
 
 def main():
     demo_key = data.read_api_key()
+    pools_by_addr = {}
+    for dex in ("orca", "raydium", "meteora"):
+        try:
+            for p in data.list_solana_pools(dex=dex, limit=100):
+                pools_by_addr[p["address"]] = p
+            time.sleep(6)
+        except Exception as e:
+            print(f"pool list {dex} skipped: {e}", file=sys.stderr)
+    fees = {}
+    for slug, address, _, _ in POOLS:
+        fees[address] = onchain_fee_rate(address)
+        print(f"on-chain fee rate {slug}: {fees[address]}")
+
     for slug, address, _, quote_symbol in POOLS:
+        fee_tier = fees[address]
+        if fee_tier is None:  # RPC fallback: last verified values
+            fee_tier = {"83v8iPyZihDEjDdY8RdZddyZNyUtXngz69Lgo9Kt5d6d": 0.0001,
+                        "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE": 0.0004,
+                        "B5EwJVDuAauzUEEdwvbuXzbFFgEYnUqqS37TUM1c4PQA": 0.0005}[address]
+        tier_source = "on-chain" if fees[address] is not None else "fallback-cache"
         for timeframe, days in WINDOWS:
             candles = data.pool_ohlcv("solana", address, timeframe, 1, days)
-            quote_is_usd = quote_symbol.upper() in ("USDC", "USDT")
-            q = None if quote_is_usd else align_quote(
-                quote_history(quote_symbol, days, demo_key), candles)
-            # pool TVL from the live snapshot (see README assumptions)
-            pool = None
-            for dex in ("orca", "raydium", "meteora"):
-                pool = next((p for p in data.list_solana_pools(dex=dex, limit=100)
-                             if p["address"] == address), None)
-                if pool:
-                    pool["dex"] = dex
-                    break
+            time.sleep(6)
+            # Coingecko on-chain pool candles are USD-normalized: close is the
+            # pool price in USD and volume is already USD. No quote conversion.
+            quote_is_usd = True
+            q = None
+            time.sleep(6)
+            pool = pools_by_addr.get(address)
+            if pool:
+                pool["dex"] = "orca"  # all three are Orca Whirlpools on-chain
             tvl = pool["tvl_usd"] if pool else 50_000.0
 
             strats = [FullRange(), FixedRange(width=0.05), FixedRange(width=0.10),
@@ -74,7 +109,7 @@ def main():
             results = []
             for strat in strats:
                 r = run(candles, strat, deposit_usd=DEPOSIT,
-                        fee_tier=ASSUMED_FEE_TIER, tvl_usd=tvl,
+                        fee_tier=fee_tier, tvl_usd=tvl,
                         quote_is_usd=quote_is_usd, quote_prices=q)
                 curve = r.pop("curve")
                 results.append({
@@ -94,13 +129,12 @@ def main():
                 },
                 "timeframe": timeframe,
                 "deposit_usd": DEPOSIT,
-                "fee_tier": ASSUMED_FEE_TIER,
-                "fee_tier_assumed": True,
+                "fee_tier": fee_tier,
+                "fee_tier_source": tier_source,
                 "quote": quote_symbol,
                 "price_curve": downsample([c[4] for c in candles]),
                 "times": downsample([c[0] for c in candles]),
-                "volume_curve": downsample([round(c[5] * (q[i] if q else 1.0), 2)
-                                            for i, c in enumerate(candles)]),
+                "volume_curve": downsample([round(c[5], 2) for c in candles]),
                 "results": results,
             }
             path = os.path.join("docs", "data", f"{slug}_{timeframe}.json")

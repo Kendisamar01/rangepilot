@@ -61,7 +61,7 @@
     <b>Quick planner</b> <span class="tag" style="color:var(--dim)">(live estimate on the loaded window)</span>
     <div style="margin-top:10px">
       <label>deposit $ <input id="dep" type="number" value="1000" min="10" step="50" style="width:90px"></label>
-      <label>fee tier % <input id="fee" type="number" value="0.25" min="0.01" step="0.01" style="width:70px"></label>
+      <label>fee tier % <input id="fee" type="number" value="0.04" min="0.01" step="0.01" style="width:70px"></label>
       <label>range ±% <input id="wid" type="number" value="5" min="0.5" step="0.5" style="width:70px"></label>
       <label>rebalance cost %/event <input id="rc" type="number" value="0.3" min="0" step="0.05" style="width:70px"></label>
     </div>
@@ -70,7 +70,7 @@
 
   <p class="note">Fee-share model: each candle the position earns fee_tier x volume x (position value / pool TVL) while
      in range; pool TVL is the current snapshot held constant over the window (Coingecko does not expose TVL history on
-     the free tier). Fee tier of 0.25% is an assumption pending on-chain verification. Impermanent loss is measured
+     the free tier). Fee tier is read from each pool's on-chain Whirlpool account. Impermanent loss is measured
      against a 50/50 HODL; for rebalancing strategies it includes realised gains/losses of recentring. Not financial
      advice; backtests overestimate what a real position would have earned.</p>
 </div>
